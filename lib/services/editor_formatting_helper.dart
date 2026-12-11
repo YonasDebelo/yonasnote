@@ -4,8 +4,20 @@ import 'package:flutter/material.dart';
 import 'package:flutter_quill/flutter_quill.dart' as quill;
 
 import 'package:kinetic_notes/models/checklist_item.dart';
+import 'package:kinetic_notes/providers/link_provider.dart';
 import 'package:kinetic_notes/widgets/editor/editor_embeds.dart';
 import 'package:kinetic_notes/widgets/editor/editor_list_styles.dart';
+
+/// Represents a wiki-link found at a document offset.
+class WikiLinkHit {
+  const WikiLinkHit({
+    this.uri,
+    required this.title,
+  });
+
+  final String? uri;
+  final String title;
+}
 
 /// Pure formatting and insertion operations on a [quill.QuillController].
 ///
@@ -797,5 +809,125 @@ class EditorFormattingHelper {
       controller.formatSelection(quill.Attribute.clone(attr, null));
     }
     controller.forceToggledStyle(const quill.Style());
+  }
+
+  /// Inserts an image embed [imageSource] at the current selection without
+  /// losing surrounding content, clamping invalid or reversed selections safely.
+  static void insertImageEmbed(
+    quill.QuillController controller,
+    String imageSource,
+  ) {
+    final trimmed = imageSource.trim();
+    if (trimmed.isEmpty) return;
+
+    final docLen = controller.document.length;
+    final maxInsertIndex = math.max(0, docLen - 1);
+    final selection = controller.selection;
+    final start = selection.start.clamp(0, maxInsertIndex);
+    final end = selection.end.clamp(0, maxInsertIndex);
+    final replaceLen = math.max(0, end - start);
+
+    controller.replaceText(
+      start,
+      replaceLen,
+      quill.BlockEmbed.image(trimmed),
+      TextSelection.collapsed(offset: start + 1),
+    );
+  }
+
+  /// Inserts a `[[title]]` wiki-link at the current cursor/selection.
+  ///
+  /// When [targetNoteId] is provided, attaches a `kinetic-note://<id>` link
+  /// attribute and clears toggled link style afterwards so subsequent typing
+  /// does not stay inside the link span.
+  static void insertWikiLink(
+    quill.QuillController controller, {
+    required String title,
+    String? targetNoteId,
+  }) {
+    final cleanTitle = title.trim();
+    if (cleanTitle.isEmpty) return;
+
+    final linkText = '[[$cleanTitle]]';
+    final docLen = controller.document.length;
+    final maxOffset = math.max(0, docLen - 1);
+    final selection = controller.selection;
+    final start = selection.start.clamp(0, maxOffset);
+    final end = selection.end.clamp(0, maxOffset);
+    final replaceLen = math.max(0, end - start);
+
+    controller.replaceText(
+      start,
+      replaceLen,
+      linkText,
+      TextSelection.collapsed(offset: start + linkText.length),
+    );
+
+    if (targetNoteId != null && targetNoteId.isNotEmpty) {
+      controller.formatText(
+        start,
+        linkText.length,
+        quill.LinkAttribute('$kWikiLinkUriPrefix$targetNoteId'),
+      );
+      controller.updateSelection(
+        TextSelection.collapsed(offset: start + linkText.length),
+        quill.ChangeSource.local,
+      );
+      controller.forceToggledStyle(
+        controller.toggledStyle.removeAll({quill.Attribute.link}),
+      );
+    }
+  }
+
+  /// Detects a wiki-link (`kinetic-note://<id>` attribute or `[[Title]]` span)
+  /// at [offset] in [doc], or returns `null` if [offset] is outside a link.
+  static WikiLinkHit? findWikiLinkAtOffset(quill.Document doc, int offset) {
+    final docLen = doc.length;
+    if (docLen == 0 || offset < 0 || offset >= docLen) return null;
+
+    final query = doc.queryChild(offset);
+    final node = query.node;
+    if (node is! quill.Line) return null;
+
+    // 1. Check for explicit kinetic-note://<id> link attribute on the tapped leaf.
+    var cursor = 0;
+    for (final child in node.children) {
+      final childLen = child.length;
+      final inChild =
+          query.offset >= cursor && query.offset < cursor + childLen;
+      if (inChild && child is quill.QuillText) {
+        final linkVal =
+            child.style.attributes[quill.Attribute.link.key]?.value?.toString();
+        if (linkVal != null && linkVal.startsWith(kWikiLinkUriPrefix)) {
+          return WikiLinkHit(uri: linkVal, title: child.value.trim());
+        }
+        break;
+      }
+      cursor += childLen;
+    }
+
+    // 2. Fallback to plain-text [[Title]] pattern on the tapped line.
+    final lineText = node.toPlainText();
+    final matches = RegExp(r'\[\[(.+?)\]\]').allMatches(lineText);
+    for (final match in matches) {
+      if (query.offset >= match.start && query.offset < match.end) {
+        final title = match.group(1)?.trim() ?? '';
+        if (title.isNotEmpty) {
+          return WikiLinkHit(title: title);
+        }
+      }
+    }
+
+    return null;
+  }
+
+  /// Returns the current indentation level (`0` when not indented) at the
+  /// active selection.
+  static int currentIndentLevel(quill.QuillController controller) {
+    final indentAttr =
+        controller.getSelectionStyle().attributes[quill.Attribute.indent.key];
+    final val = indentAttr?.value;
+    if (val is num) return val.toInt();
+    return 0;
   }
 }

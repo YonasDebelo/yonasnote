@@ -9,7 +9,7 @@ class Note {
   final String id;
   final String title;
   final String content;
-  final String folderId;
+  final String? folderId;
   final bool isLocked;
   final LockType lockType;
   final String? pinHash;
@@ -23,7 +23,7 @@ class Note {
     required this.id,
     required this.title,
     required this.content,
-    required this.folderId,
+    this.folderId,
     this.isLocked = false,
     this.lockType = LockType.none,
     this.pinHash,
@@ -38,7 +38,7 @@ class Note {
   factory Note.create({
     required String title,
     String content = '[{"insert":"\\n"}]',
-    required String folderId,
+    String? folderId,
     bool isLocked = false,
     LockType lockType = LockType.none,
     String? pinHash,
@@ -69,7 +69,7 @@ class Note {
       id: map['id'] as String,
       title: map['title'] as String,
       content: map['content'] as String,
-      folderId: map['folderId'] as String,
+      folderId: map['folderId'] as String?,
       isLocked: (map['isLocked'] as int) == 1,
       lockType: LockType.fromDbString(map['lockType'] as String),
       pinHash: map['pinHash'] as String?,
@@ -99,12 +99,14 @@ class Note {
     };
   }
 
+  static const Object _unset = Object();
+
   /// Create a copy with the given fields replaced.
   Note copyWith({
     String? id,
     String? title,
     String? content,
-    String? folderId,
+    Object? folderId = _unset,
     bool? isLocked,
     LockType? lockType,
     String? Function()? pinHash,
@@ -118,7 +120,9 @@ class Note {
       id: id ?? this.id,
       title: title ?? this.title,
       content: content ?? this.content,
-      folderId: folderId ?? this.folderId,
+      folderId: identical(folderId, _unset)
+          ? this.folderId
+          : folderId as String?,
       isLocked: isLocked ?? this.isLocked,
       lockType: lockType ?? this.lockType,
       pinHash: pinHash != null ? pinHash() : this.pinHash,

@@ -45,12 +45,33 @@ class DatabaseHelper {
       path,
       version: 2,
       onConfigure: (db) async {
-        await db.execute('PRAGMA foreign_keys = ON');
+        final needsNotesMigration = await _needsNullableFolderIdMigration(db);
+        if (!needsNotesMigration) {
+          await db.execute('PRAGMA foreign_keys = ON');
+        }
       },
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
       onOpen: _onOpen,
     );
+  }
+
+  Future<bool> _needsNullableFolderIdMigration(Database db) async {
+    try {
+      final tables = await db.rawQuery(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'notes'",
+      );
+      if (tables.isEmpty) return false;
+      final columns = await db.rawQuery('PRAGMA table_info(notes)');
+      for (final col in columns) {
+        if (col['name'] == 'folderId') {
+          return (col['notnull'] as int?) == 1;
+        }
+      }
+      return false;
+    } catch (_) {
+      return false;
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -76,6 +97,47 @@ class DatabaseHelper {
     try {
       await db.execute('ALTER TABLE folders ADD COLUMN smartTag TEXT');
     } catch (_) {}
+
+    // Fail-safe migration to allow root-level notes (folderId IS NULL)
+    // without touching existing folders, notes, or FK-linked tables.
+    if (await _needsNullableFolderIdMigration(db)) {
+      await db.transaction((txn) async {
+        await txn.execute('''
+          CREATE TABLE notes_migrated (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            content TEXT NOT NULL,
+            folderId TEXT,
+            isLocked INTEGER NOT NULL DEFAULT 0,
+            lockType TEXT NOT NULL DEFAULT 'none',
+            pinHash TEXT,
+            isPinned INTEGER NOT NULL DEFAULT 0,
+            color INTEGER NOT NULL,
+            sortOrder INTEGER NOT NULL DEFAULT 0,
+            createdAt TEXT NOT NULL,
+            updatedAt TEXT NOT NULL,
+            FOREIGN KEY (folderId) REFERENCES folders(id) ON DELETE CASCADE
+          )
+        ''');
+        await txn.execute('''
+          INSERT INTO notes_migrated (
+            id, title, content, folderId, isLocked, lockType, pinHash,
+            isPinned, color, sortOrder, createdAt, updatedAt
+          )
+          SELECT
+            id, title, content, folderId, isLocked, lockType, pinHash,
+            isPinned, color, sortOrder, createdAt, updatedAt
+          FROM notes
+        ''');
+        await txn.execute('DROP TABLE notes');
+        await txn.execute('ALTER TABLE notes_migrated RENAME TO notes');
+        await txn.execute(
+          'CREATE INDEX IF NOT EXISTS idx_notes_folderId ON notes(folderId)',
+        );
+      });
+    }
+
+    await db.execute('PRAGMA foreign_keys = ON');
   }
 
   Future<void> _onCreate(Database db, int version) async {
@@ -109,7 +171,7 @@ class DatabaseHelper {
         id TEXT PRIMARY KEY,
         title TEXT NOT NULL,
         content TEXT NOT NULL,
-        folderId TEXT NOT NULL,
+        folderId TEXT,
         isLocked INTEGER NOT NULL DEFAULT 0,
         lockType TEXT NOT NULL DEFAULT 'none',
         pinHash TEXT,
@@ -291,15 +353,23 @@ class DatabaseHelper {
     return Note.fromMap(maps.first);
   }
 
-  /// Get notes belonging to a folder, pinned first.
-  Future<List<Note>> getNotesByFolder(String folderId) async {
+  /// Get notes belonging to a folder (or root-level notes when [folderId] is
+  /// `null`), pinned first.
+  Future<List<Note>> getNotesByFolder(String? folderId) async {
     final db = await database;
-    final maps = await db.query('notes',
-        where: 'folderId = ?',
-        whereArgs: [folderId],
-        orderBy: 'isPinned DESC, sortOrder ASC, updatedAt DESC');
+    final maps = folderId == null
+        ? await db.query('notes',
+            where: 'folderId IS NULL',
+            orderBy: 'isPinned DESC, sortOrder ASC, updatedAt DESC')
+        : await db.query('notes',
+            where: 'folderId = ?',
+            whereArgs: [folderId],
+            orderBy: 'isPinned DESC, sortOrder ASC, updatedAt DESC');
     return maps.map(Note.fromMap).toList();
   }
+
+  /// Get root-level notes whose folderId is null, pinned first.
+  Future<List<Note>> getRootNotes() => getNotesByFolder(null);
 
   /// Full-text search across note title and content.
   Future<List<Note>> searchNotes(String query) async {
@@ -429,7 +499,7 @@ class DatabaseHelper {
   Future<List<Note>> getBacklinks(String noteId) async {
     final db = await database;
     final maps = await db.rawQuery('''
-      SELECT n.* FROM notes n
+      SELECT DISTINCT n.* FROM notes n
       INNER JOIN note_links nl ON nl.sourceNoteId = n.id
       WHERE nl.targetNoteId = ?
       ORDER BY n.updatedAt DESC
@@ -441,7 +511,7 @@ class DatabaseHelper {
   Future<List<Note>> getOutgoingLinks(String noteId) async {
     final db = await database;
     final maps = await db.rawQuery('''
-      SELECT n.* FROM notes n
+      SELECT DISTINCT n.* FROM notes n
       INNER JOIN note_links nl ON nl.targetNoteId = n.id
       WHERE nl.sourceNoteId = ?
       ORDER BY n.updatedAt DESC

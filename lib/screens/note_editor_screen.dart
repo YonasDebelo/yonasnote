@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_quill/flutter_quill.dart' as quill;
@@ -10,6 +11,7 @@ import 'package:provider/provider.dart';
 import 'package:kinetic_notes/models/enums.dart';
 import 'package:kinetic_notes/models/note.dart';
 import 'package:kinetic_notes/providers/checklist_provider.dart';
+import 'package:kinetic_notes/providers/folder_provider.dart';
 import 'package:kinetic_notes/providers/link_provider.dart';
 import 'package:kinetic_notes/providers/note_provider.dart';
 import 'package:kinetic_notes/providers/tag_provider.dart';
@@ -34,8 +36,13 @@ import 'package:kinetic_notes/widgets/wiki_link_widget.dart';
 /// drawing injection, Progressive Checklists, wiki-links, and version history.
 class NoteEditorScreen extends StatefulWidget {
   final Note note;
+  final ImageService? imageService;
 
-  const NoteEditorScreen({super.key, required this.note});
+  const NoteEditorScreen({
+    super.key,
+    required this.note,
+    this.imageService,
+  });
 
   @override
   State<NoteEditorScreen> createState() => _NoteEditorScreenState();
@@ -53,6 +60,8 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
   StreamSubscription<quill.DocChange>? _docChangesSub;
   bool _isNormalizingChecklistNewline = false;
   bool _isHandlingReplaceText = false;
+  bool _isPickingImage = false;
+  bool _isNavigatingWikiLink = false;
 
   bool _isFocusMode = false;
   bool _showLegacyChecklist = false;
@@ -96,8 +105,11 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _verifyNoteAccess();
       _loadTags();
+      _recoverLostImageIfAny();
     });
   }
+
+  ImageService get _imageService => widget.imageService ?? ImageService.instance;
 
   @override
   void didChangeDependencies() {
@@ -387,75 +399,220 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
   // Action Handlers
   // ---------------------------------------------------------------------------
 
+  Future<void> _recoverLostImageIfAny() async {
+    try {
+      final recovered = await _imageService.recoverLostImage();
+      if (!mounted || recovered == null) return;
+      final savedPath = await _imageService.saveImagePermanently(recovered);
+      if (!mounted) return;
+      EditorFormattingHelper.insertImageEmbed(_quillController, savedPath);
+      _onContentChanged();
+    } on ImageServiceException catch (e) {
+      debugPrint('[NoteEditorScreen] Lost image recovery error: $e');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(e.message)),
+        );
+      }
+    } catch (e) {
+      debugPrint('[NoteEditorScreen] Unexpected recovery error: $e');
+    }
+  }
+
   Future<void> _pickImage(ImageSource source) async {
-    final file = await ImageService.instance.pickImage(source);
-    if (file == null) return;
+    if (_isPickingImage) return;
+    _isPickingImage = true;
+    try {
+      final file = await _imageService.pickImage(source);
+      if (!mounted || file == null) return;
 
-    // Launch cropper
-    final cropped = await ImageService.instance.cropImage(file.path);
-    final finalFile = cropped ?? file;
+      // Launch cropper; null means the user cancelled cropping and wants the
+      // original validated image instead.
+      final cropped = await _imageService.cropImage(file.path);
+      if (!mounted) return;
+      final finalFile = cropped ?? file;
 
-    // Save locally
-    final savedPath =
-        await ImageService.instance.saveImagePermanently(finalFile);
+      // Save locally and insert into editor safely
+      final savedPath = await _imageService.saveImagePermanently(finalFile);
+      if (!mounted) return;
 
-    // Insert image embed into Quill editor
-    final index = _quillController.selection.baseOffset;
-    final length = _quillController.selection.extentOffset - index;
-    _quillController.replaceText(
-      index < 0 ? 0 : index,
-      length < 0 ? 0 : length,
-      quill.BlockEmbed.image(savedPath),
-      null,
-    );
+      EditorFormattingHelper.insertImageEmbed(_quillController, savedPath);
+      _onContentChanged();
+    } on ImageServiceException catch (e) {
+      debugPrint('[NoteEditorScreen] Image insertion failed: $e');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(e.message)),
+        );
+      }
+    } catch (e, st) {
+      debugPrint('[NoteEditorScreen] Unexpected image insertion error: $e\n$st');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Unable to insert the selected image.'),
+          ),
+        );
+      }
+    } finally {
+      _isPickingImage = false;
+    }
   }
 
   Future<void> _drawSketch() async {
     final imagePath = await DrawingCanvasDialog.show(context);
     if (imagePath != null && mounted) {
-      final index = _quillController.selection.baseOffset;
-      final length = _quillController.selection.extentOffset - index;
-      _quillController.replaceText(
-        index < 0 ? 0 : index,
-        length < 0 ? 0 : length,
-        quill.BlockEmbed.image(imagePath),
-        null,
-      );
+      EditorFormattingHelper.insertImageEmbed(_quillController, imagePath);
+      _onContentChanged();
     }
   }
 
   Future<void> _insertWikiLink() async {
-    final noteTitle = await WikiLinkPickerModal.show(context);
-    if (noteTitle != null && noteTitle.isNotEmpty) {
-      final index = _quillController.selection.baseOffset;
-      final length = _quillController.selection.extentOffset - index;
-      _quillController.replaceText(
-        index < 0 ? 0 : index,
-        length < 0 ? 0 : length,
-        '[[$noteTitle]]',
-        null,
+    final selection = await WikiLinkPickerModal.show(
+      context,
+      excludeNoteId: _currentNote.id,
+    );
+    if (selection == null || selection.title.trim().isEmpty || !mounted) {
+      return;
+    }
+
+    var targetNoteId = selection.noteId;
+    if (targetNoteId == null) {
+      final noteProvider = _noteProvider ?? context.read<NoteProvider>();
+      final created = await noteProvider.createNote(
+        title: selection.title.trim(),
+        folderId: _currentNote.folderId,
       );
+      if (!mounted) return;
+      targetNoteId = created.id;
+    }
+
+    EditorFormattingHelper.insertWikiLink(
+      _quillController,
+      title: selection.title,
+      targetNoteId: targetNoteId,
+    );
+    _onContentChanged();
+    await _persistNote();
+  }
+
+  Future<void> _openWikiLink(WikiLinkHit hit) async {
+    if (_isNavigatingWikiLink || !mounted) return;
+    _isNavigatingWikiLink = true;
+    try {
+      await _persistNote();
+      if (!mounted) return;
+
+      final noteProvider = _noteProvider ?? context.read<NoteProvider>();
+      final linkProvider = _linkProvider ?? context.read<LinkProvider>();
+      final folderProvider = context.read<FolderProvider>();
+
+      final target = await linkProvider.resolveWikiLinkTarget(
+        sourceNoteId: _currentNote.id,
+        linkUri: hit.uri,
+        linkTitle: hit.title,
+        allNotes: noteProvider.allNotes,
+      );
+      if (!mounted) return;
+
+      if (target == null) {
+        final label = hit.title.isEmpty ? 'Unknown note' : hit.title;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Linked note "$label" could not be found or was deleted.'),
+          ),
+        );
+        return;
+      }
+
+      if (target.id == _currentNote.id) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Already viewing this note.')),
+        );
+        return;
+      }
+
+      final blockingFolder =
+          folderProvider.findBlockingLockedFolder(target.folderId);
+      if (blockingFolder != null) {
+        final folderUnlocked = await LockScreenWidget.show(
+          context: context,
+          lockType: blockingFolder.lockType,
+          storedPinHash: blockingFolder.pinHash,
+          title: blockingFolder.name,
+        );
+        if (!folderUnlocked || !mounted) return;
+        folderProvider.unlockFolder(blockingFolder.id);
+      }
+
+      if (noteProvider.isNoteLocked(target)) {
+        final noteUnlocked = await LockScreenWidget.show(
+          context: context,
+          lockType: target.lockType,
+          storedPinHash: target.pinHash,
+          title: target.title.isEmpty ? 'Protected Note' : target.title,
+        );
+        if (!noteUnlocked || !mounted) return;
+        noteProvider.unlockNote(target.id);
+      }
+
+      await Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (ctx) => NoteEditorScreen(
+            note: target,
+            imageService: widget.imageService,
+          ),
+        ),
+      );
+    } finally {
+      _isNavigatingWikiLink = false;
     }
   }
 
   Future<void> _showOcrPicker() async {
-    // Pick an image or inspect existing note images for OCR
-    final file = await ImageService.instance.pickImage(ImageSource.gallery);
-    if (file != null && mounted) {
-      ImageOcrModal.show(
-        context: context,
-        imagePath: file.path,
-        onInsertIntoNote: (extractedText) {
-          final index = _quillController.selection.baseOffset;
-          final length = _quillController.selection.extentOffset - index;
-          _quillController.replaceText(
-            index < 0 ? 0 : index,
-            length < 0 ? 0 : length,
-            '\n$extractedText\n',
-            null,
-          );
-        },
-      );
+    if (_isPickingImage) return;
+    _isPickingImage = true;
+    try {
+      // Pick an image for on-device OCR
+      final file = await _imageService.pickImage(ImageSource.gallery);
+      if (file != null && mounted) {
+        ImageOcrModal.show(
+          context: context,
+          imagePath: file.path,
+          onInsertIntoNote: (extractedText) {
+            final selection = _quillController.selection;
+            final docLen = _quillController.document.length;
+            final maxOffset = math.max(0, docLen - 1);
+            final start = selection.start.clamp(0, maxOffset);
+            final end = selection.end.clamp(0, maxOffset);
+            _quillController.replaceText(
+              start,
+              math.max(0, end - start),
+              '\n$extractedText\n',
+              TextSelection.collapsed(offset: start + extractedText.length + 2),
+            );
+            _onContentChanged();
+          },
+        );
+      }
+    } on ImageServiceException catch (e) {
+      debugPrint('[NoteEditorScreen] OCR image pick failed: $e');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(e.message)),
+        );
+      }
+    } catch (e, st) {
+      debugPrint('[NoteEditorScreen] Unexpected OCR picker error: $e\n$st');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Unable to open the selected image for OCR.'),
+          ),
+        );
+      }
+    } finally {
+      _isPickingImage = false;
     }
   }
 
@@ -1291,8 +1448,48 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
                         textCapitalization: TextCapitalization.sentences,
                         onTapDown: (details, _) =>
                             _isPointInsideChecklistEmbed(details.globalPosition),
-                        onTapUp: (details, _) =>
-                            _isPointInsideChecklistEmbed(details.globalPosition),
+                        onTapUp: (details, getPositionForOffset) {
+                          if (_isPointInsideChecklistEmbed(
+                              details.globalPosition)) {
+                            return true;
+                          }
+                          final tappedPos =
+                              getPositionForOffset(details.globalPosition);
+                          final hit =
+                              EditorFormattingHelper.findWikiLinkAtOffset(
+                            _quillController.document,
+                            tappedPos.offset,
+                          );
+                          if (hit != null) {
+                            unawaited(_openWikiLink(hit));
+                            return true;
+                          }
+                          return false;
+                        },
+                        onLaunchUrl: (url) {
+                          if (url.startsWith(kWikiLinkUriPrefix)) {
+                            unawaited(
+                              _openWikiLink(WikiLinkHit(uri: url, title: '')),
+                            );
+                          }
+                        },
+                        customRecognizerBuilder: (attr, node) {
+                          if (attr.key == quill.Attribute.link.key) {
+                            final val = attr.value?.toString() ?? '';
+                            if (val.startsWith(kWikiLinkUriPrefix)) {
+                              return TapGestureRecognizer()
+                                ..onTap = () => unawaited(
+                                      _openWikiLink(
+                                        WikiLinkHit(
+                                          uri: val,
+                                          title: node.toPlainText().trim(),
+                                        ),
+                                      ),
+                                    );
+                            }
+                          }
+                          return null;
+                        },
                         onSingleLongTapStart: (details, _) =>
                             _isPointInsideChecklistEmbed(details.globalPosition),
                         onSingleLongTapMoveUpdate: (details, _) =>
@@ -1346,6 +1543,17 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
                           if (attr == quill.Attribute.checked) {
                             return const TextStyle(
                               decoration: TextDecoration.lineThrough,
+                            );
+                          }
+                          if (attr.key == quill.Attribute.link.key &&
+                              (attr.value
+                                      ?.toString()
+                                      .startsWith(kWikiLinkUriPrefix) ??
+                                  false)) {
+                            return TextStyle(
+                              color: colorScheme.primary,
+                              decoration: TextDecoration.underline,
+                              fontWeight: FontWeight.w500,
                             );
                           }
                           return const TextStyle();

@@ -3,7 +3,12 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 
 Widget buildPlatformImage(String source, {BoxFit fit = BoxFit.contain}) {
-  final uri = Uri.tryParse(source);
+  final trimmed = source.trim();
+  if (trimmed.isEmpty) {
+    return const _BrokenImagePlaceholder();
+  }
+
+  final uri = Uri.tryParse(trimmed);
   final isRemote = uri != null &&
       (uri.scheme == 'http' ||
           uri.scheme == 'https' ||
@@ -12,15 +17,19 @@ Widget buildPlatformImage(String source, {BoxFit fit = BoxFit.contain}) {
 
   if (isRemote) {
     return Image.network(
-      source,
+      trimmed,
       fit: fit,
       errorBuilder: (context, error, stackTrace) =>
           const _BrokenImagePlaceholder(),
     );
   }
 
-  final file = File(source);
-  if (!file.existsSync()) {
+  if (uri != null && uri.scheme == 'content') {
+    return const _BrokenImagePlaceholder();
+  }
+
+  final file = File(trimmed);
+  if (!file.existsSync() || file.lengthSync() <= 0) {
     return const _BrokenImagePlaceholder();
   }
 

@@ -25,6 +25,20 @@ class ChecklistProvider extends ChangeNotifier implements ChecklistController {
   List<ChecklistItem> _items = [];
   String _noteId = '';
   bool _isLoading = false;
+  bool _isDisposed = false;
+
+  @override
+  void dispose() {
+    _isDisposed = true;
+    super.dispose();
+  }
+
+  @override
+  void notifyListeners() {
+    if (!_isDisposed) {
+      super.notifyListeners();
+    }
+  }
 
   @override
   List<ChecklistItem> get items => List.unmodifiable(_items);

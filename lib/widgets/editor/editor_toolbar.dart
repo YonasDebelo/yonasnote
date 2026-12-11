@@ -132,14 +132,60 @@ class _KineticEditorToolbarState extends State<KineticEditorToolbar> {
               if (activeListStyle != null) {
                 _lastListStyle = activeListStyle;
               }
+              final currentIndent =
+                  EditorFormattingHelper.currentIndentLevel(widget.controller);
 
-              return Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-                child: SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  physics: const BouncingScrollPhysics(),
-                  child: Row(
-                    children: [
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (activeListStyle != null)
+                    _ContextualListBar(
+                      activeStyle: activeListStyle,
+                      indentLevel: currentIndent,
+                      onOutdent: () {
+                        EditorFormattingHelper.indentSelection(
+                          widget.controller,
+                          false,
+                        );
+                        _refocusEditor();
+                      },
+                      onIndent: () {
+                        EditorFormattingHelper.indentSelection(
+                          widget.controller,
+                          true,
+                        );
+                        _refocusEditor();
+                      },
+                      onSwitchToBullet: () {
+                        setState(() {
+                          _lastListStyle = EditorListStyle.solidDisc;
+                        });
+                        EditorFormattingHelper.applyListStyle(
+                          widget.controller,
+                          EditorListStyle.solidDisc,
+                        );
+                        _refocusEditor();
+                      },
+                      onSwitchToNumbered: () {
+                        setState(() {
+                          _lastListStyle = EditorListStyle.numbered;
+                        });
+                        EditorFormattingHelper.applyListStyle(
+                          widget.controller,
+                          EditorListStyle.numbered,
+                        );
+                        _refocusEditor();
+                      },
+                    ),
+                  Padding(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      physics: const BouncingScrollPhysics(),
+                      child: Row(
+                        children: [
                       // 1. History (Undo / Redo)
                       _ToolbarGroup(
                         children: [
@@ -260,6 +306,7 @@ class _KineticEditorToolbarState extends State<KineticEditorToolbar> {
                           _ListStyleSplitButton(
                             activeStyle: activeListStyle,
                             lastSelectedStyle: _lastListStyle,
+                            canOutdent: currentIndent > 0,
                             onQuickToggle: () {
                               EditorFormattingHelper.applyListStyle(
                                 widget.controller,
@@ -272,6 +319,20 @@ class _KineticEditorToolbarState extends State<KineticEditorToolbar> {
                               EditorFormattingHelper.applyListStyle(
                                 widget.controller,
                                 selected,
+                              );
+                              _refocusEditor();
+                            },
+                            onIndent: () {
+                              EditorFormattingHelper.indentSelection(
+                                widget.controller,
+                                true,
+                              );
+                              _refocusEditor();
+                            },
+                            onOutdent: () {
+                              EditorFormattingHelper.indentSelection(
+                                widget.controller,
+                                false,
                               );
                               _refocusEditor();
                             },
@@ -435,9 +496,11 @@ class _KineticEditorToolbarState extends State<KineticEditorToolbar> {
                             ),
                         ],
                       ),
-                    ],
+                        ],
+                      ),
+                    ),
                   ),
-                ),
+                ],
               );
             },
           ),
@@ -899,18 +962,174 @@ class _LineSpacingMenuButton extends StatelessWidget {
   }
 }
 
+class _ContextualListBar extends StatelessWidget {
+  const _ContextualListBar({
+    required this.activeStyle,
+    required this.indentLevel,
+    required this.onOutdent,
+    required this.onIndent,
+    required this.onSwitchToBullet,
+    required this.onSwitchToNumbered,
+  });
+
+  final EditorListStyle activeStyle;
+  final int indentLevel;
+  final VoidCallback onOutdent;
+  final VoidCallback onIndent;
+  final VoidCallback onSwitchToBullet;
+  final VoidCallback onSwitchToNumbered;
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final canOutdent = indentLevel > 0;
+    final canIndent = indentLevel < 5;
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(8, 5, 8, 4),
+      decoration: BoxDecoration(
+        color: colorScheme.surfaceContainerLow,
+        border: Border(
+          bottom: BorderSide(
+            color: colorScheme.outlineVariant.withValues(alpha: 0.45),
+          ),
+        ),
+      ),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+              decoration: BoxDecoration(
+                color: colorScheme.primaryContainer,
+                borderRadius: BorderRadius.circular(6),
+              ),
+              child: Text(
+                'Level ${indentLevel + 1}',
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  color: colorScheme.primary,
+                ),
+              ),
+            ),
+            const SizedBox(width: 6),
+            _ContextualActionChip(
+              icon: Icons.format_indent_decrease_rounded,
+              label: 'Outdent',
+              tooltip: 'Outdent List Item',
+              enabled: canOutdent,
+              onPressed: onOutdent,
+            ),
+            const SizedBox(width: 6),
+            _ContextualActionChip(
+              icon: Icons.format_indent_increase_rounded,
+              label: 'Indent',
+              tooltip: 'Indent List Item',
+              enabled: canIndent,
+              onPressed: onIndent,
+            ),
+            const SizedBox(width: 8),
+            _ContextualActionChip(
+              icon: Icons.format_list_bulleted_rounded,
+              label: 'Bullet',
+              tooltip: 'Switch to Bullet List',
+              isActive: activeStyle.isBullet,
+              onPressed: activeStyle.isBullet ? null : onSwitchToBullet,
+            ),
+            const SizedBox(width: 6),
+            _ContextualActionChip(
+              icon: Icons.format_list_numbered_rounded,
+              label: 'Numbered',
+              tooltip: 'Switch to Numbered List',
+              isActive: activeStyle.isOrdered,
+              onPressed: activeStyle.isOrdered ? null : onSwitchToNumbered,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ContextualActionChip extends StatelessWidget {
+  const _ContextualActionChip({
+    required this.icon,
+    required this.label,
+    required this.tooltip,
+    this.enabled = true,
+    this.isActive = false,
+    required this.onPressed,
+  });
+
+  final IconData icon;
+  final String label;
+  final String tooltip;
+  final bool enabled;
+  final bool isActive;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final fg = !enabled
+        ? colorScheme.onSurface.withValues(alpha: 0.35)
+        : (isActive ? colorScheme.primary : colorScheme.onSurface);
+    final bg = isActive
+        ? colorScheme.primaryContainer
+        : colorScheme.surfaceContainerHighest.withValues(alpha: 0.7);
+
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: bg,
+        borderRadius: BorderRadius.circular(8),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(8),
+          onTap: enabled ? onPressed : null,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(icon, size: 16, color: fg),
+                const SizedBox(width: 4),
+                Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: fg,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _ListStyleSplitButton extends StatelessWidget {
   const _ListStyleSplitButton({
     required this.activeStyle,
     required this.lastSelectedStyle,
+    required this.canOutdent,
     required this.onQuickToggle,
     required this.onStyleSelected,
+    required this.onIndent,
+    required this.onOutdent,
   });
 
   final EditorListStyle? activeStyle;
   final EditorListStyle lastSelectedStyle;
+  final bool canOutdent;
   final VoidCallback onQuickToggle;
   final ValueChanged<EditorListStyle> onStyleSelected;
+  final VoidCallback onIndent;
+  final VoidCallback onOutdent;
 
   @override
   Widget build(BuildContext context) {
@@ -966,48 +1185,85 @@ class _ListStyleSplitButton extends StatelessWidget {
           ),
           Tooltip(
             message: 'Choose List Style',
-            child: PopupMenuButton<EditorListStyle>(
+            child: PopupMenuButton<String>(
               tooltip: '',
               constraints: _responsiveMenuConstraints(context),
-              onSelected: onStyleSelected,
-              itemBuilder: (ctx) => EditorListStyle.values.map((style) {
-                final selected = activeStyle == style;
-                return PopupMenuItem<EditorListStyle>(
-                  value: style,
+              onSelected: (value) {
+                if (value == 'indent') {
+                  onIndent();
+                  return;
+                }
+                if (value == 'outdent') {
+                  onOutdent();
+                  return;
+                }
+                final style = EditorListStyle.fromDeltaValue(value);
+                if (style != null) {
+                  onStyleSelected(style);
+                }
+              },
+              itemBuilder: (ctx) => [
+                ...EditorListStyle.values.map((style) {
+                  final selected = activeStyle == style;
+                  return PopupMenuItem<String>(
+                    value: style.deltaValue,
+                    child: Row(
+                      children: [
+                        SizedBox(
+                          width: 28,
+                          child: Text(
+                            style.previewMarker,
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.bold,
+                              color: selected
+                                  ? colorScheme.primary
+                                  : colorScheme.onSurface,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            style.label,
+                            style: TextStyle(
+                              fontWeight: selected
+                                  ? FontWeight.bold
+                                  : FontWeight.normal,
+                              color: selected ? colorScheme.primary : null,
+                            ),
+                          ),
+                        ),
+                        if (selected)
+                          Icon(Icons.check, size: 18, color: colorScheme.primary),
+                      ],
+                    ),
+                  );
+                }),
+                const PopupMenuDivider(),
+                const PopupMenuItem<String>(
+                  value: 'indent',
                   child: Row(
                     children: [
-                      SizedBox(
-                        width: 28,
-                        child: Text(
-                          style.previewMarker,
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.bold,
-                            color: selected
-                                ? colorScheme.primary
-                                : colorScheme.onSurface,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Text(
-                          style.label,
-                          style: TextStyle(
-                            fontWeight: selected
-                                ? FontWeight.bold
-                                : FontWeight.normal,
-                            color: selected ? colorScheme.primary : null,
-                          ),
-                        ),
-                      ),
-                      if (selected)
-                        Icon(Icons.check, size: 18, color: colorScheme.primary),
+                      Icon(Icons.format_indent_increase_rounded, size: 19),
+                      SizedBox(width: 10),
+                      Expanded(child: Text('Indent Item (Sub-level)')),
                     ],
                   ),
-                );
-              }).toList(),
+                ),
+                PopupMenuItem<String>(
+                  value: 'outdent',
+                  enabled: canOutdent,
+                  child: const Row(
+                    children: [
+                      Icon(Icons.format_indent_decrease_rounded, size: 19),
+                      SizedBox(width: 10),
+                      Expanded(child: Text('Outdent Item')),
+                    ],
+                  ),
+                ),
+              ],
               child: SizedBox(
                 width: 20,
                 height: 34,

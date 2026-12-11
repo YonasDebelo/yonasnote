@@ -272,9 +272,13 @@ class _DraggableFolderNode extends StatelessWidget {
               ),
               const SizedBox(width: 8),
               Text(
-                folder.lockType != LockType.none ? '●●●●●' : folder.name,
+                folder.name,
                 style: Theme.of(context).textTheme.bodyMedium,
               ),
+              if (folder.lockType != LockType.none) ...[
+                const SizedBox(width: 6),
+                const Icon(Icons.lock, size: 14),
+              ],
             ],
           ),
         ),
@@ -442,7 +446,7 @@ class _FolderTreeNode extends StatelessWidget {
                       children: [
                         Flexible(
                           child: Text(
-                            isLocked ? '●●●●●' : folder.name,
+                            folder.name,
                             style: theme.textTheme.bodyMedium?.copyWith(
                               fontWeight:
                                   isSelected ? FontWeight.w600 : FontWeight.normal,

@@ -75,11 +75,15 @@ class NoteProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Returns notes filtered to a specific folder.
+  /// Returns notes filtered to a specific folder, or root-level notes
+  /// (`folderId == null`) when [folderId] is `null`.
   ///
   /// For iPhone-style Smart Folders, automatically gathers all notes matching
   /// the designated hashtag (e.g. #scripture).
-  List<Note> notesForFolder(String folderId, {Folder? folder}) {
+  List<Note> notesForFolder(String? folderId, {Folder? folder}) {
+    if (folderId == null) {
+      return _notes.where((n) => n.folderId == null).toList();
+    }
     if (folder != null &&
         folder.isSmart &&
         folder.smartTag != null &&
@@ -103,6 +107,9 @@ class NoteProvider extends ChangeNotifier {
     return _notes.where((n) => n.folderId == folderId).toList();
   }
 
+  /// Returns root-level notes (`folderId == null`) sorted by pin & [_sortMode].
+  List<Note> get sortedRootNotes => sortedNotesForFolder(null);
+
   /// Returns pinned notes first, then the rest sorted by [_sortMode].
   List<Note> get sortedNotes {
     final list = List<Note>.from(notes);
@@ -123,8 +130,8 @@ class NoteProvider extends ChangeNotifier {
     return list;
   }
 
-  /// Returns sorted notes for a specific folder (supporting Smart Folders).
-  List<Note> sortedNotesForFolder(String folderId, {Folder? folder}) {
+  /// Returns sorted notes for a specific folder or root when [folderId] is `null`.
+  List<Note> sortedNotesForFolder(String? folderId, {Folder? folder}) {
     final list = notesForFolder(folderId, folder: folder);
     list.sort((a, b) {
       if (a.isPinned && !b.isPinned) return -1;
@@ -173,8 +180,9 @@ class NoteProvider extends ChangeNotifier {
     }
   }
 
-  /// Load notes for a specific folder from the SQLite database.
-  Future<void> loadNotesForFolder(String folderId) async {
+  /// Load notes for a specific folder (or root notes when [folderId] is `null`)
+  /// from the SQLite database.
+  Future<void> loadNotesForFolder(String? folderId) async {
     _isLoading = true;
     _error = null;
     notifyListeners();
@@ -202,7 +210,7 @@ class NoteProvider extends ChangeNotifier {
   Future<Note> createNote({
     required String title,
     String content = '[{"insert":"\\n"}]',
-    required String folderId,
+    String? folderId,
     int color = 0xFFFFFFFF,
   }) async {
     final note = Note.create(
@@ -288,15 +296,15 @@ class NoteProvider extends ChangeNotifier {
     await updateNote(note.copyWith(isPinned: !note.isPinned));
   }
 
-  /// Move a note to a different folder.
-  Future<void> moveNote(String noteId, String targetFolderId) async {
+  /// Move a note to a different folder (or root when [targetFolderId] is `null`).
+  Future<void> moveNote(String noteId, String? targetFolderId) async {
     final note = getNoteById(noteId);
     if (note == null) return;
     await updateNote(note.copyWith(folderId: targetFolderId));
   }
 
-  /// Move multiple notes to a folder.
-  Future<void> moveNotes(Set<String> noteIds, String targetFolderId) async {
+  /// Move multiple notes to a folder (or root when [targetFolderId] is `null`).
+  Future<void> moveNotes(Set<String> noteIds, String? targetFolderId) async {
     for (final id in noteIds) {
       await moveNote(id, targetFolderId);
     }

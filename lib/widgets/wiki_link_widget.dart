@@ -3,19 +3,43 @@ import 'package:provider/provider.dart';
 
 import 'package:kinetic_notes/providers/note_provider.dart';
 
+/// Selected target returned by [WikiLinkPickerModal].
+class WikiLinkSelection {
+  const WikiLinkSelection({
+    this.noteId,
+    required this.title,
+  });
+
+  /// Stable ID of the target note, or `null` when creating a new note from
+  /// the search query.
+  final String? noteId;
+
+  /// Display title placed inside `[[...]]`.
+  final String title;
+}
+
 /// Bottom sheet dialog for picking a target note to create a [[Wiki-Link]].
 class WikiLinkPickerModal extends StatefulWidget {
-  final ValueChanged<String> onNoteSelected;
+  final ValueChanged<WikiLinkSelection> onNoteSelected;
+  final String? excludeNoteId;
 
-  const WikiLinkPickerModal({super.key, required this.onNoteSelected});
+  const WikiLinkPickerModal({
+    super.key,
+    required this.onNoteSelected,
+    this.excludeNoteId,
+  });
 
-  static Future<String?> show(BuildContext context) {
-    return showModalBottomSheet<String>(
+  static Future<WikiLinkSelection?> show(
+    BuildContext context, {
+    String? excludeNoteId,
+  }) {
+    return showModalBottomSheet<WikiLinkSelection>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (ctx) => WikiLinkPickerModal(
-        onNoteSelected: (noteTitle) => Navigator.of(ctx).pop(noteTitle),
+        excludeNoteId: excludeNoteId,
+        onNoteSelected: (selection) => Navigator.of(ctx).pop(selection),
       ),
     );
   }
@@ -41,6 +65,9 @@ class _WikiLinkPickerModalState extends State<WikiLinkPickerModal> {
     final allNotes = context.watch<NoteProvider>().allNotes;
 
     final filtered = allNotes.where((n) {
+      if (widget.excludeNoteId != null && n.id == widget.excludeNoteId) {
+        return false;
+      }
       if (_filter.isEmpty) return true;
       return n.title.toLowerCase().contains(_filter.toLowerCase());
     }).toList();
@@ -113,10 +140,11 @@ class _WikiLinkPickerModalState extends State<WikiLinkPickerModal> {
                         if (_filter.isNotEmpty) ...[
                           const SizedBox(height: 12),
                           ElevatedButton.icon(
-                            onPressed: () =>
-                                widget.onNoteSelected(_filter.trim()),
+                            onPressed: () => widget.onNoteSelected(
+                              WikiLinkSelection(title: _filter.trim()),
+                            ),
                             icon: const Icon(Icons.add),
-                            label: Text('Link to "[[$_filter]]"'),
+                            label: Text('Link to "[[${_filter.trim()}]]"'),
                           ),
                         ]
                       ],
@@ -126,10 +154,12 @@ class _WikiLinkPickerModalState extends State<WikiLinkPickerModal> {
                     itemCount: filtered.length,
                     itemBuilder: (context, index) {
                       final note = filtered[index];
+                      final displayTitle =
+                          note.title.isEmpty ? 'Untitled Note' : note.title;
                       return ListTile(
                         leading: const Icon(Icons.description_outlined),
                         title: Text(
-                          note.title.isEmpty ? 'Untitled Note' : note.title,
+                          displayTitle,
                           style: const TextStyle(fontWeight: FontWeight.w600),
                         ),
                         subtitle: Text(
@@ -137,7 +167,12 @@ class _WikiLinkPickerModalState extends State<WikiLinkPickerModal> {
                           style: theme.textTheme.labelSmall,
                         ),
                         trailing: const Icon(Icons.add_link),
-                        onTap: () => widget.onNoteSelected(note.title),
+                        onTap: () => widget.onNoteSelected(
+                          WikiLinkSelection(
+                            noteId: note.id,
+                            title: displayTitle,
+                          ),
+                        ),
                       );
                     },
                   ),

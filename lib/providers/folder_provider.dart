@@ -35,6 +35,31 @@ class FolderProvider extends ChangeNotifier {
     return !_unlockedFolderIds.contains(folder.id);
   }
 
+  /// Checks if [folderId] or any of its ancestor folders is currently locked
+  /// and unauthenticated in this session.
+  bool isFolderOrAncestorLocked(String? folderId) {
+    String? currentId = folderId;
+    while (currentId != null) {
+      final folder = getFolderById(currentId);
+      if (folder == null) break;
+      if (isFolderLocked(folder)) return true;
+      currentId = folder.parentId;
+    }
+    return false;
+  }
+
+  /// Returns the closest locked ancestor (or the folder itself) for [folderId].
+  Folder? findBlockingLockedFolder(String? folderId) {
+    String? currentId = folderId;
+    while (currentId != null) {
+      final folder = getFolderById(currentId);
+      if (folder == null) break;
+      if (isFolderLocked(folder)) return folder;
+      currentId = folder.parentId;
+    }
+    return null;
+  }
+
   /// Returns top-level folders (no parent).
   List<Folder> get rootFolders =>
       _folders.where((f) => f.parentId == null).toList()

@@ -31,6 +31,12 @@
             </intent-filter>
         </activity>
 
+        <!-- Required by image_cropper (uCrop) on Android -->
+        <activity
+            android:name="com.yalantis.ucrop.UCropActivity"
+            android:screenOrientation="portrait"
+            android:theme="@style/Ucrop.CropTheme" />
+
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />

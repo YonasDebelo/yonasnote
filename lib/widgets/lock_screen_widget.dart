@@ -113,12 +113,13 @@ class _LockScreenWidgetState extends State<LockScreenWidget> {
       filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
       child: Dialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-        backgroundColor: colorScheme.surface.withOpacity(0.95),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 28),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
+        backgroundColor: colorScheme.surface.withValues(alpha: 0.95),
+        child: SingleChildScrollView(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
               Icon(
                 widget.lockType == LockType.biometric
                     ? Icons.fingerprint
@@ -197,6 +198,7 @@ class _LockScreenWidgetState extends State<LockScreenWidget> {
                 child: const Text('Cancel'),
               ),
             ],
+            ),
           ),
         ),
       ),
